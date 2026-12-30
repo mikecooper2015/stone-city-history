@@ -1,0 +1,4 @@
+# Netlify serves this repository as a plain static site. There is no build step:
+# index.html is generated locally with tools/build.py and committed.
+[build]
+  publish = "."
