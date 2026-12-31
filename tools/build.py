@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Build index.html from data/entries.json.
+"""Build the public site into site/ from data/entries.json.
 
-Only entries marked "checked_against_scan": true are shown.
-Run from the repository root:  python3 tools/build.py
+An entry is shown only when both are true:
+  - "checked_against_scan" is true
+  - its "publish_at" time has passed (ISO 8601 with a UTC offset, for example
+    "2027-01-01T08:00:00-06:00")
+Entries whose time has not come are left out of the page entirely, and their
+clippings are not copied, so nothing reaches the website early.
+
+Netlify runs this on every deploy:  python3 tools/build.py
+Set BUILD_NOW to an ISO time to preview the site as of that moment.
 """
-import datetime as d, html, json, pathlib
+import datetime as d, html, json, os, pathlib, shutil
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = "https://www.stonecityschoolhouse.com/"
 LABEL = {'school': 'School', 'quarry': 'Quarries', 'church': 'Church', 'rail': 'Railroad',
@@ -15,17 +22,36 @@ MNAME = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August
          'October', 'November', 'December']
 h = html.escape
 
-def load():
+OUT = ROOT / 'site'
+
+def now():
+    v = os.environ.get('BUILD_NOW')
+    t = d.datetime.fromisoformat(v) if v else d.datetime.now(d.timezone.utc)
+    return t if t.tzinfo else t.replace(tzinfo=d.timezone.utc)
+
+def load(at):
+    """Return (live entries, next release time or None)."""
     raw = json.loads((ROOT / 'data' / 'entries.json').read_text(encoding='utf-8'))
-    out = []
-    for e in raw:
-        if not e.get('checked_against_scan'):
-            continue
-        e = dict(e, date=d.date.fromisoformat(e['date']))
-        e['md'] = e['date'].strftime('%m%d')
-        e['full'] = f"{MNAME[e['date'].month - 1]} {e['date'].day}, {e['date'].year}"
-        out.append(e)
-    return sorted(out, key=lambda e: (e['md'], e['date']))
+    out, waiting = [], []
+    for i, e in enumerate(raw):
+        try:
+            if not e.get('checked_against_scan'):
+                continue
+            due = d.datetime.fromisoformat(e['publish_at'])
+            if due.tzinfo is None:
+                raise ValueError('publish_at needs a UTC offset')
+            if due > at:
+                waiting.append(due)
+                continue
+            e = dict(e, date=d.date.fromisoformat(e['date']))
+            e['md'] = e['date'].strftime('%m%d')
+            e['full'] = f"{MNAME[e['date'].month - 1]} {e['date'].day}, {e['date'].year}"
+            for k in ('paper', 'page', 'summary', 'source', 'tags'):
+                e[k]
+            out.append(e)
+        except Exception as err:
+            print(f'skipped entry {i}: {err!r}')
+    return sorted(out, key=lambda e: (e['md'], e['date'])), (min(waiting) if waiting else None)
 
 def src(e, attr=''):
     return (f'<p class="src"{attr}><cite>{h(e["paper"])}</cite>, page {e["page"]}. '
@@ -52,7 +78,8 @@ ABOUT = ('<section class="about" aria-label="About this archive">'
          "page in the Jones County Genealogical Society's digital archive.</p></div></section>")
 
 def build():
-    E = load()
+    at = now()
+    E, next_due = load(at)
     t = (ROOT / 'tools' / 'template.html').read_text(encoding='utf-8')
     n = len(E)
     count = f'{n} day{"" if n == 1 else "s"} on file' if n else 'First pages in preparation'
@@ -100,8 +127,25 @@ def build():
                 + ABOUT + '</main>')
     page = (t.replace('%%FOLIO%%', folio).replace('%%HERO%%', hero)
              .replace('%%TOOLS%%', tools).replace('%%MAIN%%', main))
-    (ROOT / 'index.html').write_text(page, encoding='utf-8')
-    print(f'built index.html with {n} entries')
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    (OUT / 'data').mkdir(parents=True)
+    (OUT / 'index.html').write_text(page, encoding='utf-8')
+    for e in E:
+        c = e.get('clipping')
+        if c and not c.startswith('http'):
+            src_file = (ROOT / c).resolve()
+            if ROOT in src_file.parents and src_file.is_file():
+                dst = OUT / c
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_file, dst)
+            else:
+                print(f'missing clipping file: {c}')
+    status = {'built_at': at.astimezone(d.timezone.utc).isoformat(timespec='seconds'),
+              'live': n,
+              'next_due': next_due.astimezone(d.timezone.utc).isoformat(timespec='seconds') if next_due else None}
+    (OUT / 'data' / 'status.json').write_text(json.dumps(status) + '\n', encoding='utf-8')
+    print(f'built site/ with {n} entries; next release: {status["next_due"]}')
 
 if __name__ == '__main__':
     build()

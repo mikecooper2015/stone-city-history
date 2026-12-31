@@ -1,4 +1,8 @@
-# Netlify serves this repository as a plain static site. There is no build step:
-# index.html is generated locally with tools/build.py and committed.
+# Netlify builds the public site into site/ on every deploy.
+# tools/build.py leaves out any day whose release time has not arrived yet.
 [build]
-  publish = "."
+  command = "python3 tools/build.py"
+  publish = "site"
+
+[functions]
+  directory = "netlify/functions"
